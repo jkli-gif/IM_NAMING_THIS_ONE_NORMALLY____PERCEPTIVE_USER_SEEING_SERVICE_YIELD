@@ -12,6 +12,7 @@
 #include <Adafruit_BNO08x.h>
 #include "bsms_common.h"
 #include "page.h"
+#include "user.h"
 #ifdef ARDUINO_ARCH_ESP32
 #undef DEFAULT_I2C_BUFFER_LEN
 #define DEFAULT_I2C_BUFFER_LEN 1024
@@ -338,6 +339,9 @@ void startWifiAndWebserver() {
   }
 
   server.on("/", HTTP_GET, []() { server.send_P(200, "text/html", INDEX_HTML); });
+  server.on("/user", HTTP_GET, []() {
+    server.send_P(200, "text/html", USER_HTML);
+});
   server.onNotFound([]() { server.send(404, "text/plain", ""); });
   server.begin();
   webSocket.begin();
