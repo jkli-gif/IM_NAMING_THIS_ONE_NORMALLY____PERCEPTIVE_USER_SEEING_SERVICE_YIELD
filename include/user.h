@@ -44,7 +44,7 @@ dialog{width:min(96vw,760px);max-height:92vh;max-height:92dvh;border:1px solid #
 <div class="devHead"><h2 id="devTitle">Developer panel</h2><button id="closeDev" type="button">Close</button></div>
 <p class="devNote">Stationary bench testing only. Changes affect live firmware parameters. This panel is not authentication.</p>
 <pre id="diag"></pre>
-<details open><summary>Firmware settings (live)</summary><div id="cfgBox"></div><div class="bar"><button id="bGet" data-cmd="G">Refresh settings</button><button id="bSave" data-cmd="W">Save to flash</button><button id="bInit" data-cmd="B">Re-init ToF</button><button id="bZero" data-cmd="Z">Zero path</button><button id="bReset" data-cmd="X">Factory reset</button></div><p class="hint">Save writes to firmware flash. For rising I2C errors, try a lower bus speed and ranging rate. The node follows the hardware configuration. Firmware does not acknowledge saving.</p><div id="cmdNote" class="hint" role="status"></div></details>
+<details open><summary>Firmware settings (live)</summary><div id="cfgBox"></div><div class="bar"><button id="bGet" data-cmd="G">Refresh settings</button><button id="bMountDefaults" disabled>Apply mount defaults</button><button id="bSave" data-cmd="W">Save to flash</button><button id="bInit" data-cmd="B">Re-init ToF</button><button id="bZero" data-cmd="Z">Zero path</button><button id="bReset" data-cmd="X">Factory reset</button></div><p class="hint">Save writes to firmware flash. For rising I2C errors, try a lower bus speed and ranging rate. The node follows the hardware configuration. Firmware does not acknowledge saving.</p><div id="cmdNote" class="hint" role="status"></div></details>
 <details open><summary>User-interface settings (this browser only)</summary><div class="bar"><label><span>Floor rejection</span><span><input id="floorOn" type="checkbox" checked> Enabled</span></label><label>Stable floor time (s)<input id="floorTime" type="number" min="1" max="10" step="0.5" value="2"></label><label>Floor height tolerance (m)<input id="floorTol" type="number" min="0.01" max="0.10" step="0.01" value="0.05"></label><label>Range stability (mm)<input id="floorDelta" type="number" min="10" max="100" step="5" value="35"></label><label>Near ring (m)<input id="ringNear" type="number" min="0.1" max="0.5" step="0.05" value="0.25"></label><label>Middle ring (m)<input id="ringMid" type="number" min="0.2" max="1" step="0.05" value="0.50"></label><label>Far ring (m)<input id="ringFar" type="number" min="0.3" max="1.5" step="0.05" value="0.90"></label></div><div class="bar"><button id="resetFloor">Reset floor history</button></div><p class="hint">Only persistent downward returns near the modeled ground plane are eligible. Low obstacles, ramps and chair tilt can be misclassified; disable filtering to compare. Browser settings reset on reload. Rings are distances from the chair envelope, not from its center.</p></details>
 <details id="raw"><summary>Raw ToF zones (mm)</summary><p class="hint">Blue cells: currently suppressed floor candidates. A dash means no valid return or stale frame.</p><div class="gwrap" id="grids"></div></details>
 <details><summary>CSV logging</summary><div class="bar"><button id="bCsv">Download CSV</button><button id="bCsvClr">Clear log</button><span id="rows" class="hint"></span></div><p class="hint">Unfiltered raw measurements, up to 30,000 frames.</p></details>
@@ -64,7 +64,11 @@ const seen=Array(4).fill(-Infinity), gaps=Array(4).fill(0), dirs=Array.from({len
 const dist=Array.from({length:4},()=>new Int16Array(64).fill(-1));
 const floor=Array.from({length:4},()=>Array.from({length:64},()=>({since:-Infinity,base:0,filtered:false})));
 let rows=[], t0=Date.now(), dirty=true, model=null;const pendingKeys=new Set();
-const g=(k,d=0)=>finite(CFG[k])?CFG[k]:d;
+// Factory mount layout; live firmware configuration always takes precedence.
+const MOUNT_DEFAULTS=[[-.45,-.35,.30,197.5,0],[.45,-.35,.30,-17.5,0],[-.45,.35,.30,162.5,0],[.45,.35,.30,17.5,0]];
+const MOUNT_FIELDS=['x','y','z','yaw','pitch'];
+const mountDefaults=Object.fromEntries(MOUNT_DEFAULTS.flatMap((m,i)=>MOUNT_FIELDS.map((f,j)=>['m'+i+f,m[j]])));
+const g=(k,d=0)=>finite(CFG[k])?CFG[k]:finite(mountDefaults[k])?mountDefaults[k]:d;
 const local={floorOn:true,floorTime:2,floorTol:.05,floorDelta:35,ringNear:.25,ringMid:.50,ringFar:.90};
 const period=()=>1000/clamp(g('hz',10),1,15);
 const frameLimit=()=>Math.max(400,2.5*period());
@@ -111,9 +115,14 @@ function makePath(){
   const vm=clamp(g('vMin',.15),.01,1),rm=clamp(g('rMin',.6),.2,5),ve=Math.max(Math.abs(S.v),vm),d=S.v<-vm?-1:1;
   const k=clamp(S.w/ve,-1/rm,1/rm),lo=g('lookMin',1.5),hi=g('lookMax',3),L=clamp(ve*g('lookT',2),Math.min(lo,hi),Math.max(lo,hi));
   const half=g('chairW',.65)/2+g('margin',.05),start=g('startS',.30),samples=[];
-  function at(s){const th=k*s;return {x:d*(Math.abs(k)<1e-3?s:Math.sin(th)/k),y:d*(Math.abs(k)<1e-3?0:(1-Math.cos(th))/k),s};}
+  const curvature=Math.abs(k)<1e-3?0:k;
+  function at(s){const th=curvature*s;return {x:d*(curvature===0?s:Math.sin(th)/curvature),y:d*(curvature===0?0:(1-Math.cos(th))/curvature),tx:d*Math.cos(th),ty:d*Math.sin(th),s};}
+  // Retain the original 5 cm collision samples. A finer independent drawing grid
+  // follows the same analytic curve; include the actual lookahead endpoint.
   for(let i=0;start+i*.05<=L+1e-8;i++)samples.push(at(start+i*.05));
-  return {samples,half,d,L,at};
+  const visual=[];
+  if(samples.length){const n=Math.max(1,Math.ceil((L-start)/.025));for(let i=0;i<=n;i++)visual.push(at(start+(L-start)*i/n));}
+  return {samples,visual,half,d,L,at,curvature};
 }
 function envelopeDistance(x,y){return Math.hypot(Math.max(0,Math.abs(x)-g('chairL',.9)/2),Math.max(0,Math.abs(y)-g('chairW',.65)/2));}
 function evaluate(t){
@@ -139,8 +148,8 @@ function health(t){
   if(!cfgReady&&t-openedAt>1500)return {key:'imu',tone:'bad',text:'Pathing error',detail:'Configuration not received.',valid:false};
   if(!cfgReady||!Number.isFinite(stateAt))return {key:'wait',tone:'warn',text:'Connecting...',detail:'Waiting for configuration and motion data.',valid:false};
   if(!S.valid||S.imu===false||g('rowLo',2)>g('rowHi',5)||g('lookMin',1.5)>g('lookMax',3)||g('startS',.3)>makePath().L)return {key:'imu',tone:'bad',text:'Pathing error',detail:'Motion data or path settings unavailable.',valid:false};
-  if(S.node===false||[2,3].some(s=>t-Math.max(seen[s],openedAt)>offlineLimit()))return {key:'node',tone:'bad',text:'Internal networking error',detail:'Rear node or rear sensor unavailable.',valid:false};
-  if([0,1].some(s=>t-Math.max(seen[s],openedAt)>offlineLimit()))return {key:'sensor',tone:'bad',text:'Sensor unavailable',detail:'Front sensor data missing.',valid:false};
+  if(S.node===false||[2,3].some(s=>t-Math.max(seen[s],openedAt)>offlineLimit()))return {key:'node',tone:'bad',text:'Internal networking error',detail:'Remote node or one of its sensors unavailable.',valid:false};
+  if([0,1].some(s=>t-Math.max(seen[s],openedAt)>offlineLimit()))return {key:'sensor',tone:'bad',text:'Sensor unavailable',detail:'Main-controller sensor data missing.',valid:false};
   const fresh=seen.every((_,s)=>isFresh(s,t));
   if(!fresh||t-stateAt>350||t<unstableUntil||t-lastErrAt<2000)return {key:'unstable',tone:'warn',text:'Connection unstable',detail:'Sensor updates delayed or incomplete.',valid:fresh&&t-stateAt<=350};
   return {key:'good',tone:'good',text:'Connected',detail:'Live sensor data received.',valid:true};
@@ -161,30 +170,39 @@ function P(x,y){return [cx-y*scale,cy-x*scale];}
 function line(pts){ctx.beginPath();for(let i=0;i<pts.length;i++)i?ctx.lineTo(...pts[i]):ctx.moveTo(...pts[i]);}
 function rounded(x,y,w,h,r){r=Math.min(r,w/2,h/2);ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();}
 function setupView(m){
-  // Fit the near-field rings and predicted corridor; more distant returns get edge markers.
+  // Chair remains fixed at screen center. Fit the near-field rings first, then
+  // zoom out only as needed so the full curved corridor stays on screen.
   const hl=g('chairL',.9)/2,hw=g('chairW',.65)/2,r=local.ringFar;
-  // Keep the chair fixed in the center to support both forward and reverse travel.
-  // Symmetric lateral extent and fixed fore/aft origin: no motion-induced zoom or pan.
-  const maxL=Math.max(g('lookMax',3),hl+r), side=Math.max(hw+r,1.35), widest=Math.max(side,Math.min(maxL+ m.path.half,2.1));
-  scale=Math.max(1,Math.min((W-24)/(2*widest),(H-45)/(2*Math.max(maxL+m.path.half,hl+r))));
-  // A tighter view on small displays preserves the recognizable chair size; clip with edge markers.
-  scale=Math.max(scale,Math.min((W-24)/(2*side),(H-44)/(2*(hl+r)),115));
-  cx=W/2;cy=H/2;const pad=m.path.half*scale;const clipped=m.path.samples.some(p=>{const [x,y]=P(p.x,p.y);return x-pad<0||x+pad>W||y-pad<0||y+pad>H;});$('scaleLabel').textContent=clipped?'Path extends beyond view':'Near-field view';
+  let side=hw+r,front=hl+r;
+  for(const p of m.path.visual){side=Math.max(side,Math.abs(p.y)+m.path.half);front=Math.max(front,Math.abs(p.x)+m.path.half);}
+  scale=Math.max(1,Math.min(115,(W-28)/(2*side),(H-58)/(2*front)));
+  cx=W/2;cy=H/2;
+  $('scaleLabel').textContent='Near-field view';
 }
 function drawPath(m,h){
-  if(!cfgReady||!S.valid||h.key==='lost'||h.key==='fall'||h.key==='imu'||h.key==='wait'||now()-stateAt>350||!m.path.samples.length)return;
-  const pts=m.path.samples.map(p=>P(p.x,p.y)),hit=Number.isFinite(m.clearance),col=hit?C.red:h.valid?C.green:C.gray;
-  ctx.save();ctx.lineJoin='round';ctx.lineCap='round';ctx.globalAlpha=.19;ctx.strokeStyle=col;ctx.lineWidth=2*m.path.half*scale;
-  if(pts.length===1){ctx.beginPath();ctx.arc(...pts[0],m.path.half*scale,0,TAU);ctx.fillStyle=col;ctx.fill();}else{line(pts);ctx.stroke();}
+  if(!cfgReady||!S.valid||h.key==='lost'||h.key==='fall'||h.key==='imu'||h.key==='wait'||now()-stateAt>350||!m.path.visual.length)return;
+  const path=m.path,r=path.half,pts=path.visual.map(p=>P(p.x,p.y)),hit=Number.isFinite(m.clearance),col=hit?C.red:h.valid?C.green:C.gray;
+  ctx.save();ctx.lineJoin='round';ctx.lineCap='round';ctx.globalAlpha=.19;ctx.strokeStyle=col;ctx.lineWidth=2*r*scale;
+  // A swept-disc corridor preserves the original collision model and avoids
+  // polygon self-intersection when the turning radius is very small.
+  if(path.L-path.visual[0].s<1e-8){ctx.beginPath();ctx.arc(...pts[0],r*scale,0,TAU);ctx.fillStyle=col;ctx.fill();}else{line(pts);ctx.stroke();}
   ctx.globalAlpha=1;ctx.lineWidth=1.6;ctx.strokeStyle=col;ctx.setLineDash([6,5]);
-  // Dashed capsule boundary, following the same sampled centers and half width.
-  const r=m.path.half, left=[],right=[];for(const p of m.path.samples){ // tangent from arc derivative below
-    const q=m.path.at(Math.min(p.s+.001,m.path.L+.001)),b=m.path.at(Math.max(0,p.s-.001)),th=Math.atan2(q.y-b.y,q.x-b.x);
-    left.push({p:P(p.x-r*Math.sin(th),p.y+r*Math.cos(th)),th});right.push({p:P(p.x+r*Math.sin(th),p.y-r*Math.cos(th)),th});}
-  if(pts.length>1){line(left.map(q=>q.p));ctx.stroke();line(right.map(q=>q.p));ctx.stroke();const end=m.path.samples[m.path.samples.length-1],th=left[left.length-1].th;
-    const cap=[];for(let i=0;i<=16;i++){const a=th+Math.PI/2-i*Math.PI/16;cap.push(P(end.x+r*Math.cos(a),end.y+r*Math.sin(a)));}line(cap);ctx.stroke();
-    const first=m.path.samples[0],startTh=left[0].th,cap0=[];for(let i=0;i<=16;i++){const a=startTh-Math.PI/2-i*Math.PI/16;cap0.push(P(first.x+r*Math.cos(a),first.y+r*Math.sin(a)));}line(cap0);ctx.stroke();
-  }else{ctx.beginPath();ctx.arc(...pts[0],r*scale,0,TAU);ctx.stroke();}
+  // As in page.h: offsets perpendicular to the analytic centerline tangent.
+  const left=path.visual.map(p=>P(p.x-r*p.ty,p.y+r*p.tx));
+  const right=path.visual.map(p=>P(p.x+r*p.ty,p.y-r*p.tx));
+  if(path.L-path.visual[0].s<1e-8){ctx.beginPath();ctx.arc(...pts[0],r*scale,0,TAU);ctx.stroke();}
+  else{
+    // Omit an inner offset that folds over the center of curvature.
+    if(path.curvature<=0||path.curvature*r<1) {line(left);ctx.stroke();}
+    if(path.curvature>=0||-path.curvature*r<1) {line(right);ctx.stroke();}
+    const cap=(p,from)=>{const a=Math.atan2(p.ty,p.tx)+from,arc=[];for(let i=0;i<=24;i++){const t=a-i*Math.PI/24;arc.push(P(p.x+r*Math.cos(t),p.y+r*Math.sin(t)));}line(arc);ctx.stroke();};
+    cap(path.visual[path.visual.length-1],Math.PI/2);cap(path.visual[0],-Math.PI/2);
+  }
+  // Visible centerline, from the turning point, just as in the old testing UI.
+  // The portion before startS is a direction guide, not an extra collision test.
+  const center=[],n=Math.max(1,Math.ceil(path.L/.025));
+  for(let i=0;i<=n;i++){const p=path.at(path.L*i/n);center.push(P(p.x,p.y));}
+  ctx.setLineDash([]);ctx.lineWidth=2;ctx.globalAlpha=.85;line(center);ctx.stroke();
   ctx.restore();
 }
 // Three rounded distance bands, split into eight directional sectors.
@@ -301,7 +319,7 @@ function input(k,step,min,max){const e=document.createElement('input');e.type='n
 function select(k,opts){const e=document.createElement('select');e.dataset.k=k;e.disabled=true;for(const [v,t] of opts){const o=document.createElement('option');o.value=v;o.textContent=t;e.appendChild(o);}e.onchange=()=>setK(k,e);return e;}
 function lab(t,e){const l=document.createElement('label');l.textContent=t;l.appendChild(e);return l;}
 function setK(k,e){const v=Number(e.value);if(!cfgReady||e.value===''||!finite(v)||!e.checkValidity()||!send('S,'+k+','+v)){$('cmdNote').textContent='Invalid value or disconnected; change not sent.';e.value=CFG[k]??'';return;}pendingKeys.add(k);$('cmdNote').textContent='Sent '+k+'; waiting for firmware configuration.';}
-function syncInputs(){for(const e of document.querySelectorAll('[data-k]')){e.disabled=!cfgReady||socketState!=='open';if(e!==document.activeElement||e.disabled||pendingKeys.has(e.dataset.k))e.value=cfgReady?(CFG[e.dataset.k]??''):'';}for(const e of document.querySelectorAll('[data-cmd]'))e.disabled=!cfgReady||socketState!=='open';}
+function syncInputs(){for(const e of document.querySelectorAll('[data-k]')){e.disabled=!cfgReady||socketState!=='open';if(e!==document.activeElement||e.disabled||pendingKeys.has(e.dataset.k))e.value=cfgReady?(CFG[e.dataset.k]??''):'';}for(const e of document.querySelectorAll('[data-cmd]'))e.disabled=!cfgReady||socketState!=='open';$('bMountDefaults').disabled=!cfgReady||socketState!=='open';}
 (function buildUI(){
   const box=$('cfgBox'),bar=document.createElement('div');bar.className='bar';const i2c=input('i2c',1,50000,1000000);i2c.setAttribute('list','i2cl');bar.append(lab('I²C Hz',i2c),lab('Ranging Hz',input('hz',1,1,15)),lab('Mirror L/R',select('colS',[[-1,'col0 = left'],[1,'col0 = right']])),lab('Rows',select('rowS',[[1,'row0 = top'],[-1,'row0 = bottom']])));box.appendChild(bar);
   const wrap=document.createElement('div');wrap.className='tableScroll';const table=document.createElement('table');table.innerHTML='<tr><th>Sensor</th><th>x (m)</th><th>y (m)</th><th>z (m)</th><th>Yaw (°)</th><th>Pitch (°)</th></tr>';
@@ -312,6 +330,12 @@ function syncInputs(){for(const e of document.querySelectorAll('[data-k]')){e.di
   for(let s=0;s<4;s++){const b=document.createElement('div');b.innerHTML='<strong>Sensor '+s+'</strong><div class="grid" id="grid'+s+'"></div>';$('grids').appendChild(b);for(let z=0;z<64;z++){const c=document.createElement('div');c.className='cell';c.textContent='—';$('grid'+s).appendChild(c);}}
   syncInputs();
 })();
+$('bMountDefaults').onclick=()=>{
+  if(!cfgReady||socketState!=='open'||!confirm('Apply the new sensor mount layout to the live controller? Keep the wheelchair stationary. Save to flash separately if desired.'))return;
+  let sent=0,failed=false;
+  for(const [k,v] of Object.entries(mountDefaults)){if(Math.abs(CFG[k]-v)<1e-6)continue;if(!send('S,'+k+','+v)){failed=true;break;}pendingKeys.add(k);sent++;}
+  resetFloor();$('cmdNote').textContent=failed?'Connection interrupted; refresh and verify all mount values.':sent?'Mount values sent. Verify the table, then Save to flash if desired.':'Mount values already match.';
+};
 for(const e of document.querySelectorAll('[data-cmd]'))e.onclick=()=>{const cmd=e.dataset.cmd;if(cmd==='X'&&!confirm('Erase saved settings and reboot the controller?'))return;if(cmd==='B'&&!confirm('Reinitialize ToF sensors? Live detection will be interrupted.'))return;if(cmd==='Z'&&!confirm('Reset firmware position and speed estimates?'))return;if(send(cmd)){$('cmdNote').textContent='Command '+cmd+' sent; no completion acknowledgement.';if(['B','X','Z'].includes(cmd))resetFloor();}else $('cmdNote').textContent='Disconnected; command not sent.';};
 for(const k of Object.keys(local))$(k).onchange=e=>{const el=e.target,v=k==='floorOn'?el.checked:Number(el.value);if(k!=='floorOn'&&(el.value===''||!finite(v)||!el.checkValidity())){el.value=local[k];return;}const test={...local,[k]:v};if(!(test.ringNear<test.ringMid&&test.ringMid<test.ringFar)){el.value=local[k];return;}local[k]=v;if(k.startsWith('floor'))resetFloor();dirty=true;};
 $('resetFloor').onclick=()=>resetFloor();
