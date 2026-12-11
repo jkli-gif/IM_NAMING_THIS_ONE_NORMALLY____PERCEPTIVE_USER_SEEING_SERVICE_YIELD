@@ -2,7 +2,7 @@
 #include <Arduino.h>
 
 // Standalone user-facing web UI. Serve USER_HTML with WebServer::send_P.
-// Uses the existing :81 WebSocket protocol; no external assets or libraries.
+// Uses :81 WebSocket protocol with optional atomic mount commands and IMU telemetry.
 const char USER_HTML[] PROGMEM = R"USERPAGE(
 <!DOCTYPE html>
 <html lang="en">
@@ -22,6 +22,11 @@ header{display:grid;grid-template-columns:64px 1fr 64px;align-items:start;gap:8p
 #pathStatus{margin:0 12px 8px;padding:9px 12px;border:1px solid var(--line);border-radius:8px;text-align:center;font-size:17px;font-weight:750;background:#f1f4f3;color:#465652}#pathStatus.danger{background:#fce5e5;color:#8e1820;border-color:#b5222b}#pathStatus.clear{background:#edf6ef;color:#225c36;border-color:#a9cdb2}footer{padding:0 14px 12px;text-align:center;color:var(--muted);font-size:12px}#audioStatus{display:block;margin-bottom:3px}
 dialog{width:min(96vw,760px);max-height:92vh;max-height:92dvh;border:1px solid #9daaa5;border-radius:12px;padding:16px;color:var(--ink);background:white;overflow:auto}dialog::backdrop{background:#17252299}.devHead{display:flex;justify-content:space-between;align-items:center;gap:10px;position:sticky;top:-16px;background:white;padding:8px 0;z-index:1}.devHead h2{margin:0;font-size:21px}.bar{display:flex;flex-wrap:wrap;gap:9px;align-items:end;margin:10px 0}.bar label{display:flex;flex-direction:column;gap:3px;font-size:13px}.bar input[type=number]{width:115px}dialog button,dialog input,dialog select{border:1px solid #9ba8a3;border-radius:5px;background:white;color:var(--ink);padding:8px}dialog button{min-height:42px}dialog details{border-top:1px solid var(--line);padding:10px 0}summary{cursor:pointer;font-weight:700}.tableScroll{overflow:auto}table{border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:4px}td input{width:78px}#diag{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.55 ui-monospace,monospace;background:#eef1f0;padding:10px}.hint{font-size:13px;color:var(--muted)}.gwrap{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px}.grid{display:grid;grid-template-columns:repeat(8,1fr);gap:2px}.cell{text-align:center;background:#e6e9e8;font-size:11px;padding:4px 0}.cell.floor{background:#e2ecff;color:#174e94}.cell.invalid{color:#777}.devNote{color:#8e1820;font-weight:650;font-size:13px}
 @media(max-width:360px){header{grid-template-columns:52px 1fr 52px;padding:8px;gap:5px}.iconbutton,#status{width:50px}.iconbutton{height:50px}}
+
+.mountMap{position:relative;width:min(100%,390px);height:300px;margin:12px auto;background:#f4f7f5;border:1px solid var(--line);border-radius:12px;isolation:isolate;overflow:hidden}
+.mountMap svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.mountChip{position:absolute;transform:translate(-50%,-50%);width:84px;min-height:60px!important;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;border:2px solid var(--chip)!important;background:white!important;font-size:12px;line-height:1.2;padding:4px!important;z-index:2}
+.mountChip strong{font-size:16px}.mountChip .mountArrow{display:inline-block;font-size:19px;line-height:1;transform:rotate(var(--yaw));color:var(--chip)}.mountChip[aria-pressed=true]{outline:3px solid #185abc;outline-offset:3px;background:#e6efff!important}.mountChip.dragging{opacity:.55}.mountChip.target{outline:3px dashed #185abc;outline-offset:3px}.dragGhost{position:fixed;z-index:10;pointer-events:none;width:84px;padding:12px 4px;background:#e6efff;border:2px solid #185abc;border-radius:8px;transform:translate(-50%,-50%);text-align:center;font-weight:700;box-shadow:0 3px 12px #17252244}.mountGroup h3{margin:12px 0 4px;font-size:16px}.mountGroup p{margin:4px 0}.imuGroup{border:1px solid var(--line);border-radius:8px;padding:10px;margin:12px 0}.imuGroup h3{margin:0 0 4px;font-size:16px}
 </style>
 </head>
 <body>
@@ -44,7 +49,7 @@ dialog{width:min(96vw,760px);max-height:92vh;max-height:92dvh;border:1px solid #
 <div class="devHead"><h2 id="devTitle">Developer panel</h2><button id="closeDev" type="button">Close</button></div>
 <p class="devNote">Stationary bench testing only. Changes affect live firmware parameters. This panel is not authentication.</p>
 <pre id="diag"></pre>
-<details open><summary>Firmware settings (live)</summary><div id="cfgBox"></div><div class="bar"><button id="bGet" data-cmd="G">Refresh settings</button><button id="bMountDefaults" disabled>Apply mount defaults</button><button id="bSave" data-cmd="W">Save to flash</button><button id="bInit" data-cmd="B">Re-init ToF</button><button id="bZero" data-cmd="Z">Zero path</button><button id="bReset" data-cmd="X">Factory reset</button></div><p class="hint">Save writes to firmware flash. For rising I2C errors, try a lower bus speed and ranging rate. The node follows the hardware configuration. Firmware does not acknowledge saving.</p><div id="cmdNote" class="hint" role="status"></div></details>
+<details open><summary>Firmware settings (live)</summary><div id="cfgBox"></div><div class="bar"><button id="bGet" data-cmd="G">Refresh settings</button><button id="bMountDefaults" disabled>Restore layout defaults</button><button id="bSave" data-cmd="W">Save to flash</button><button id="bInit" data-cmd="B">Re-init ToF</button><button id="bZero" data-cmd="Z">Zero path</button><button id="bReset" data-cmd="X">Factory reset</button></div><p class="hint">Save writes to firmware flash. For rising I2C errors, try a lower bus speed and ranging rate. The node follows the hardware configuration. Updated firmware reports whether flash writes succeeded. Verify persisted values after reboot.</p><div id="cmdNote" class="hint" role="status"></div></details>
 <details open><summary>User-interface settings (this browser only)</summary><div class="bar"><label><span>Floor rejection</span><span><input id="floorOn" type="checkbox" checked> Enabled</span></label><label>Stable floor time (s)<input id="floorTime" type="number" min="1" max="10" step="0.5" value="2"></label><label>Floor height tolerance (m)<input id="floorTol" type="number" min="0.01" max="0.10" step="0.01" value="0.05"></label><label>Range stability (mm)<input id="floorDelta" type="number" min="10" max="100" step="5" value="35"></label><label>Near ring (m)<input id="ringNear" type="number" min="0.1" max="0.5" step="0.05" value="0.25"></label><label>Middle ring (m)<input id="ringMid" type="number" min="0.2" max="1" step="0.05" value="0.50"></label><label>Far ring (m)<input id="ringFar" type="number" min="0.3" max="1.5" step="0.05" value="0.90"></label></div><div class="bar"><button id="resetFloor">Reset floor history</button></div><p class="hint">Only persistent downward returns near the modeled ground plane are eligible. Low obstacles, ramps and chair tilt can be misclassified; disable filtering to compare. Browser settings reset on reload. Rings are distances from the chair envelope, not from its center.</p></details>
 <details id="raw"><summary>Raw ToF zones (mm)</summary><p class="hint">Blue cells: currently suppressed floor candidates. A dash means no valid return or stale frame.</p><div class="gwrap" id="grids"></div></details>
 <details><summary>CSV logging</summary><div class="bar"><button id="bCsv">Download CSV</button><button id="bCsvClr">Clear log</button><span id="rows" class="hint"></span></div><p class="hint">Unfiltered raw measurements, up to 30,000 frames.</p></details>
@@ -64,10 +69,11 @@ const seen=Array(4).fill(-Infinity), gaps=Array(4).fill(0), dirs=Array.from({len
 const dist=Array.from({length:4},()=>new Int16Array(64).fill(-1));
 const floor=Array.from({length:4},()=>Array.from({length:64},()=>({since:-Infinity,base:0,filtered:false})));
 let rows=[], t0=Date.now(), dirty=true, model=null;const pendingKeys=new Set();
+let mountPending=null, mountTimeout=null, selectedMount=null, drag=null;
 // Factory mount layout; live firmware configuration always takes precedence.
 const MOUNT_DEFAULTS=[[-.45,-.35,.30,197.5,0],[.45,-.35,.30,-17.5,0],[-.45,.35,.30,162.5,0],[.45,.35,.30,17.5,0]];
 const MOUNT_FIELDS=['x','y','z','yaw','pitch'];
-const mountDefaults=Object.fromEntries(MOUNT_DEFAULTS.flatMap((m,i)=>MOUNT_FIELDS.map((f,j)=>['m'+i+f,m[j]])));
+const mountDefaults={...Object.fromEntries(MOUNT_DEFAULTS.flatMap((m,i)=>MOUNT_FIELDS.map((f,j)=>['m'+i+f,m[j]]))),colS:-1,rowS:-1};
 const g=(k,d=0)=>finite(CFG[k])?CFG[k]:finite(mountDefaults[k])?mountDefaults[k]:d;
 const local={floorOn:true,floorTime:2,floorTol:.05,floorDelta:35,ringNear:.25,ringMid:.50,ringFar:.90};
 const period=()=>1000/clamp(g('hz',10),1,15);
@@ -75,11 +81,11 @@ const frameLimit=()=>Math.max(400,2.5*period());
 const offlineLimit=()=>Math.max(1200,4*period());
 function isFresh(s,t){return t-seen[s]<=frameLimit();}
 function resetFloor(s){for(const i of s===undefined?[0,1,2,3]:[s])for(const f of floor[i]){f.since=-Infinity;f.filtered=false;}dirty=true;}
-function resetSession(){cfgReady=false;CFG={};S.valid=false;S.node=null;S.imu=null;S.fall=null;S.err=0;S.lvl=0;S.clr=99;pendingKeys.clear();stateAt=-Infinity;seen.fill(-Infinity);gaps.fill(0);dist.forEach(d=>d.fill(-1));unstableUntil=-Infinity;lastErrAt=-Infinity;errDelta=0;resetFloor();syncInputs();dirty=true;}
+function resetSession(){cfgReady=false;CFG={};S.valid=false;S.node=null;S.imu=null;S.imuData=null;S.fall=null;S.err=0;S.lvl=0;S.clr=99;pendingKeys.clear();clearTimeout(mountTimeout);mountPending=null;selectedMount=null;cancelDrag();stateAt=-Infinity;seen.fill(-Infinity);gaps.fill(0);dist.forEach(d=>d.fill(-1));unstableUntil=-Infinity;lastErrAt=-Infinity;errDelta=0;resetFloor();syncInputs();dirty=true;}
 
 // Geometry from page.h: x forward, y left, z up; measured ranges along the 3D ray.
 function rebuildDirs(){
-  const cs=g('colS',-1)<0?-1:1,rs=g('rowS',1)<0?-1:1;
+  const cs=g('colS',-1)<0?-1:1,rs=g('rowS',-1)<0?-1:1;
   for(let s=0;s<4;s++){
     const yw=g('m'+s+'yaw')*D2R,pt=g('m'+s+'pitch')*D2R,cy=Math.cos(yw),sy=Math.sin(yw),cp=Math.cos(pt),sp=Math.sin(pt);
     for(let z=0;z<64;z++){
@@ -103,7 +109,7 @@ function updateFloor(s,t){
   }
 }
 function collectPoints(t){
-  const out=[];if(!cfgReady)return out;
+  const out=[];if(!cfgReady||mountPending)return out;
   for(let s=0;s<4;s++)if(isFresh(s,t))for(let z=0;z<64;z++){
     const m=dist[s][z];if(!validRange(m)||floor[s][z].filtered)continue;out.push(point(s,z,m));
   }
@@ -145,6 +151,7 @@ function health(t){
   if(fallLatched)return {key:'fall',tone:'bad',text:'Fall detected',detail:'Check the user immediately.',valid:false};
   if(socketState==='connecting'&&!everOpened&&!connectionFailed&&t-startedAt<2500)return {key:'wait',tone:'warn',text:'Connecting...',detail:'Waiting for wheelchair data.',valid:false};
   if(socketState!=='open'||t-Math.max(stateAt,openedAt)>1500)return {key:'lost',tone:'bad',text:'Connection lost',detail:'Live assistance unavailable.',valid:false};
+  if(mountPending)return {key:'imu',tone:'warn',text:'Updating layout',detail:'Waiting for controller confirmation.',valid:false};
   if(!cfgReady&&t-openedAt>1500)return {key:'imu',tone:'bad',text:'Pathing error',detail:'Configuration not received.',valid:false};
   if(!cfgReady||!Number.isFinite(stateAt))return {key:'wait',tone:'warn',text:'Connecting...',detail:'Waiting for configuration and motion data.',valid:false};
   if(!S.valid||S.imu===false||g('rowLo',2)>g('rowHi',5)||g('lookMin',1.5)>g('lookMax',3)||g('startS',.3)>makePath().L)return {key:'imu',tone:'bad',text:'Pathing error',detail:'Motion data or path settings unavailable.',valid:false};
@@ -288,6 +295,8 @@ function onState(d){
   S.valid=finite(d.v)&&finite(d.w);if(S.valid){S.v=d.v;S.w=d.w;}S.lvl=finite(d.lvl)?d.lvl:0;S.clr=finite(d.clr)?d.clr:99;
   S.node=d.node===1||d.node===true?true:d.node===0||d.node===false?false:null;
   S.imu=d.imu===1||d.imu===true?true:d.imu===0||d.imu===false?false:null;
+  const vec=(a,n)=>Array.isArray(a)&&a.length===n&&a.every(finite)?a:null;
+  S.imuData={a:vec(d.a,3),g:vec(d.g,3),ar:vec(d.ar,3),gr:vec(d.gr,3),q:vec(d.q,4),rpy:vec(d.rpy,3),ia:vec(d.ia,3),pk:vec(d.pk,2)};
   S.fall=d.fall===1||d.fall===true?true:d.fall===0||d.fall===false?false:null;if(S.fall===true)fallLatched=true;
   if(finite(d.err)){errDelta=Number.isFinite(stateAt)?Math.max(0,d.err-S.err):0;if(errDelta>0)lastErrAt=t;S.err=d.err;}
   stateAt=t;dirty=true;
@@ -297,7 +306,15 @@ function onCfg(c){
   const required=['i2c','hz','colS','rowS','imuX','imuY','imuZ','imuYaw','rowLo','rowHi','maxMm','chairW','chairL','margin','startS','vMin','rMin','lookT','lookMin','lookMax','lvl3','lvl2','lvl1'];
   for(let s=0;s<4;s++)for(const f of ['x','y','z','yaw','pitch'])required.push('m'+s+f);
   if(!required.every(k=>finite(c[k])))return;
-  const change=!cfgReady||required.some(k=>CFG[k]!==c[k]);CFG=c;cfgReady=true;if(change){rebuildDirs();resetFloor();}syncInputs();if(pendingKeys.size){pendingKeys.clear();$('cmdNote').textContent='Firmware configuration received.';}dirty=true;
+  const change=!cfgReady||[...required,'imuPitch','imuRoll'].some(k=>CFG[k]!==c[k]);CFG=c;cfgReady=true;
+  if(change){rebuildDirs();resetFloor();}
+  if(mountPending&&Object.entries(mountPending).every(([k,v])=>finite(c[k])&&Math.abs(c[k]-v)<1e-4)){
+    clearTimeout(mountTimeout);mountPending=null;resetFloor();$('cmdNote').textContent='Controller confirmed layout. Save to flash to retain it after reboot.';
+  }
+  syncInputs();if(pendingKeys.size){pendingKeys.clear();$('cmdNote').textContent='Firmware configuration received.';}
+  if(c.saved===1)$('cmdNote').textContent='Controller confirmed settings saved to flash.';
+  if(c.saved===0)$('cmdNote').textContent='Flash write failed. Settings may not survive reboot.';
+  dirty=true;
 }
 let retry=null;
 function connect(){
@@ -314,29 +331,121 @@ function connect(){
 // ---------- Hidden developer panel and original settings ----------
 const dev=$('dev');let taps=[];
 $('status').onclick=()=>{const t=now();taps=taps.filter(x=>t-x<1800);taps.push(t);if(taps.length>=5){taps=[];if(!dev.open){dev.showModal();send('G');updateDev(now(),model||evaluate(now()),health(now()));}}};
-$('closeDev').onclick=()=>dev.close();
+$('closeDev').onclick=()=>dev.close();dev.addEventListener('close',()=>{cancelDrag();selectedMount=null;renderMountMap();});
 function input(k,step,min,max){const e=document.createElement('input');e.type='number';e.step=step;e.min=min;e.max=max;e.dataset.k=k;e.disabled=true;e.onchange=()=>setK(k,e);e.onblur=()=>{if(cfgReady&&CFG[k]!==undefined&&e.value==='')e.value=CFG[k];};return e;}
 function select(k,opts){const e=document.createElement('select');e.dataset.k=k;e.disabled=true;for(const [v,t] of opts){const o=document.createElement('option');o.value=v;o.textContent=t;e.appendChild(o);}e.onchange=()=>setK(k,e);return e;}
 function lab(t,e){const l=document.createElement('label');l.textContent=t;l.appendChild(e);return l;}
 function setK(k,e){const v=Number(e.value);if(!cfgReady||e.value===''||!finite(v)||!e.checkValidity()||!send('S,'+k+','+v)){$('cmdNote').textContent='Invalid value or disconnected; change not sent.';e.value=CFG[k]??'';return;}pendingKeys.add(k);$('cmdNote').textContent='Sent '+k+'; waiting for firmware configuration.';}
-function syncInputs(){for(const e of document.querySelectorAll('[data-k]')){e.disabled=!cfgReady||socketState!=='open';if(e!==document.activeElement||e.disabled||pendingKeys.has(e.dataset.k))e.value=cfgReady?(CFG[e.dataset.k]??''):'';}for(const e of document.querySelectorAll('[data-cmd]'))e.disabled=!cfgReady||socketState!=='open';$('bMountDefaults').disabled=!cfgReady||socketState!=='open';}
+function syncInputs(){
+  const ready=cfgReady&&socketState==='open'&&!mountPending;
+  for(const e of document.querySelectorAll('[data-k]')){
+    e.disabled=!ready||!finite(CFG[e.dataset.k]);
+    if(e!==document.activeElement||e.disabled||pendingKeys.has(e.dataset.k))e.value=cfgReady?(CFG[e.dataset.k]??''):'';
+  }
+  for(const e of document.querySelectorAll('[data-cmd]'))e.disabled=!ready;
+  $('bMountDefaults').disabled=!ready||CFG.mountOps!==1;
+  renderMountMap();
+}
+// All mount operations are acknowledged by an authoritative config broadcast.
+function layoutCommand(cmd,expected){
+  if(!cfgReady||socketState!=='open'||mountPending||CFG.mountOps!==1)return;
+  if(!send(cmd))return;
+  mountPending=expected;selectedMount=null;resetFloor();syncInputs();
+  $('cmdNote').textContent='Waiting for controller to confirm layout...';
+  clearTimeout(mountTimeout);mountTimeout=setTimeout(()=>{
+    if(!mountPending)return;
+    // Do not resume using possibly obsolete geometry; reconnect for a full snapshot.
+    mountPending=null;$('cmdNote').textContent='Layout confirmation timed out. Reconnecting to verify actual settings.';
+    if(ws)ws.close();
+  },2500);
+}
+function swapMounts(a,b){
+  if(a===b||!cfgReady||mountPending||CFG.mountOps!==1)return;
+  const expected={};for(const f of MOUNT_FIELDS){expected['m'+a+f]=CFG['m'+b+f];expected['m'+b+f]=CFG['m'+a+f];}
+  layoutCommand('T,'+a+','+b,expected);
+}
+function chooseMount(i){
+  if(!cfgReady||mountPending||CFG.mountOps!==1)return;
+  if(selectedMount===null){selectedMount=i;renderMountMap();$('mountHelp').textContent='Selected S'+i+'. Tap another sensor to exchange all five mount values.';}
+  else if(selectedMount===i){selectedMount=null;renderMountMap();}
+  else swapMounts(selectedMount,i);
+}
+function cancelDrag(){
+  if(!drag)return;
+  const d=drag;drag=null;d.el.classList.remove('dragging');if(d.ghost)d.ghost.remove();
+  document.querySelectorAll('.mountChip.target').forEach(e=>e.classList.remove('target'));
+  if(d.el.hasPointerCapture(d.id))d.el.releasePointerCapture(d.id);
+}
+function mountTarget(e){return document.elementFromPoint(e.clientX,e.clientY)?.closest('.mountChip');}
+function attachMountPointer(el,i){
+  el.addEventListener('pointerdown',e=>{
+    if(el.disabled||!e.isPrimary||e.button!==0||drag)return;
+    drag={el,i,id:e.pointerId,x:e.clientX,y:e.clientY,moved:false,ghost:null};
+    el.setPointerCapture(e.pointerId);
+  });
+  el.addEventListener('pointermove',e=>{
+    if(!drag||drag.id!==e.pointerId)return;
+    if(!drag.moved&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<8)return;
+    if(!drag.moved){drag.moved=true;el.classList.add('dragging');drag.ghost=document.createElement('div');drag.ghost.className='dragGhost';drag.ghost.textContent='S'+i;dev.appendChild(drag.ghost);}
+    drag.ghost.style.left=e.clientX+'px';drag.ghost.style.top=e.clientY+'px';
+    document.querySelectorAll('.mountChip.target').forEach(n=>n.classList.remove('target'));
+    const target=mountTarget(e);if(target&&target!==el)target.classList.add('target');
+  });
+  el.addEventListener('pointerup',e=>{
+    if(!drag||drag.id!==e.pointerId)return;
+    const moved=drag.moved,target=mountTarget(e);cancelDrag();
+    if(moved){if(target&&target!==el&&!target.disabled)swapMounts(i,Number(target.dataset.sensor));}
+    else if(target===el)chooseMount(i);
+  });
+  el.addEventListener('pointercancel',cancelDrag);el.addEventListener('lostpointercapture',cancelDrag);
+  el.addEventListener('click',e=>{if(e.detail===0)chooseMount(i);}); // keyboard / assistive technology
+}
+function renderMountMap(){
+  const map=$('mountMap');if(!map)return;
+  const mounts=Array.from({length:4},(_,i)=>({x:g('m'+i+'x'),y:g('m'+i+'y'),yaw:g('m'+i+'yaw')}));
+  const mx=Math.max(.45,...mounts.map(m=>Math.abs(m.x))),my=Math.max(.35,...mounts.map(m=>Math.abs(m.y)));
+  const pos=mounts.map(m=>[50-31*m.y/my,50-31*m.x/mx]);
+  const overlap=pos.some((a,i)=>pos.some((b,j)=>j>i&&Math.abs(a[0]-b[0])<29&&Math.abs(a[1]-b[1])<24));
+  // If custom coordinates overlap, keep all four controls reachable in a schematic list.
+  const fallback=[[81,81],[81,19],[19,81],[19,19]];
+  for(let i=0;i<4;i++){
+    const el=$('mountChip'+i),m=mounts[i],p=overlap?fallback[i]:pos[i];
+    el.style.left=p[0]+'%';el.style.top=p[1]+'%';el.style.setProperty('--yaw',(-m.yaw)+'deg');
+    el.disabled=!cfgReady||socketState!=='open'||!!mountPending||CFG.mountOps!==1;
+    el.setAttribute('aria-pressed',String(selectedMount===i));
+    el.setAttribute('aria-label','Sensor '+i+', '+(i<2?'main':'node')+', x '+m.x+', y '+m.y+', yaw '+m.yaw+' degrees. Select to swap.');
+    el.title='x '+m.x+' m, y '+m.y+' m, yaw '+m.yaw+'°';
+  }
+  $('mountHelp').textContent=mountPending?'Applying layout...':!cfgReady?'Waiting for live controller configuration.':CFG.mountOps!==1?'Update main.cpp to enable atomic sensor swapping.':selectedMount!==null?'Selected S'+selectedMount+'. Tap another sensor to exchange mount values.':overlap?'Custom mounts overlap; controls shown schematically. Drag or tap two sensors to swap.':'Drag one sensor onto another, or tap two sensors to exchange their mount values.';
+}
+function buildMountMap(box){
+  const group=document.createElement('section');group.className='mountGroup';
+  group.innerHTML='<h3>Sensor layout</h3><p class="hint" id="mountHelp" role="status"></p><div id="mountMap" class="mountMap"><svg viewBox="0 0 300 300" preserveAspectRatio="none" aria-hidden="true"><text x="150" y="17" text-anchor="middle" font-size="12" fill="#465652">FRONT (+x)</text><rect x="95" y="72" width="110" height="156" rx="25" fill="#fff" stroke="#237d43" stroke-width="3"/><path d="M86 113v77m128-77v77" stroke="#263531" stroke-width="7" stroke-linecap="round"/><path d="M150 177V121l-12 15m12-15 12 15" fill="none" stroke="#237d43" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><text x="150" y="288" text-anchor="middle" font-size="12" fill="#465652">REAR</text></svg></div><p class="hint">All five values (x, y, z, yaw, pitch) are exchanged. Sensor IDs and physical wiring stay unchanged. Save to flash after checking the table.</p>';
+  box.appendChild(group);
+  for(let i=0;i<4;i++){
+    const b=document.createElement('button');b.type='button';b.id='mountChip'+i;b.className='mountChip';b.dataset.sensor=i;b.style.setProperty('--chip',['#bd3b3b','#237d43','#2868b8','#956600'][i]);b.innerHTML='<span class="mountArrow" aria-hidden="true">↑</span><strong>S'+i+'</strong><span>'+(i<2?'main':'node')+'</span>';$('mountMap').appendChild(b);attachMountPointer(b,i);
+  }
+}
 (function buildUI(){
   const box=$('cfgBox'),bar=document.createElement('div');bar.className='bar';const i2c=input('i2c',1,50000,1000000);i2c.setAttribute('list','i2cl');bar.append(lab('I²C Hz',i2c),lab('Ranging Hz',input('hz',1,1,15)),lab('Mirror L/R',select('colS',[[-1,'col0 = left'],[1,'col0 = right']])),lab('Rows',select('rowS',[[1,'row0 = top'],[-1,'row0 = bottom']])));box.appendChild(bar);
+  buildMountMap(box);
   const wrap=document.createElement('div');wrap.className='tableScroll';const table=document.createElement('table');table.innerHTML='<tr><th>Sensor</th><th>x (m)</th><th>y (m)</th><th>z (m)</th><th>Yaw (°)</th><th>Pitch (°)</th></tr>';
   for(let s=0;s<4;s++){const tr=table.insertRow();tr.insertCell().textContent='S'+s+(s<2?' main':' node');for(const f of ['x','y','z','yaw','pitch']){const angle=f==='yaw'||f==='pitch',e=input('m'+s+f,'any',angle?-360:-5,angle?(f==='yaw'?360:90):5);e.setAttribute('aria-label','Sensor '+s+' '+f);tr.insertCell().appendChild(e);}}wrap.appendChild(table);box.appendChild(wrap);
+  const imuGroup=document.createElement('section');imuGroup.className='imuGroup';imuGroup.innerHTML='<h3>IMU mounting</h3><p class="hint">Chair axes: +x forward, +y left, +z up. Zero angles mean matching sensor axes. Positive yaw points sensor +x left, positive pitch points sensor +x up, positive roll points sensor +y up (for zero other angles). Rotation order: roll, then pitch, then yaw. Change while stationary; speed estimate resets.</p>';
+  const imuBar=document.createElement('div');imuBar.className='bar';
+  for(const [k,l,min,max] of [['imuYaw','Mount yaw (°)',-180,180],['imuPitch','Mount pitch (°)',-180,180],['imuRoll','Mount roll (°)',-180,180],['imuX','Offset x (m)',-2,2],['imuY','Offset y (m)',-2,2],['imuZ','Offset z (m)',-2,2]])imuBar.appendChild(lab(l,input(k,'any',min,max)));
+  imuGroup.appendChild(imuBar);box.appendChild(imuGroup);
   const adv=document.createElement('div');adv.className='bar';
-  const fields=[['imuX','IMU x',-2,2],['imuY','IMU y',-2,2],['imuZ','IMU z',-2,2],['imuYaw','IMU yaw °',-180,180],['chairW','Chair width (m)',.2,2],['chairL','Chair length (m)',.2,3],['margin','Margin (m)',0,1],['rowLo','First alarm row',0,7],['rowHi','Last alarm row',0,7],['maxMm','Maximum range (mm)',100,4000],['startS','Path start (m)',0,2],['vMin','Minimum speed (m/s)',.01,1],['rMin','Minimum turn radius (m)',.2,5],['lookT','Lookahead time (s)',.5,6],['lookMin','Min lookahead (m)',.5,6],['lookMax','Max lookahead (m)',.5,8],['lvl3','Level 3 (m)',.1,5],['lvl2','Level 2 (m)',.1,5],['lvl1','Level 1 (m)',.1,5]];
+  const fields=[['chairW','Chair width (m)',.2,2],['chairL','Chair length (m)',.2,3],['margin','Margin (m)',0,1],['rowLo','First alarm row',0,7],['rowHi','Last alarm row',0,7],['maxMm','Maximum range (mm)',100,4000],['startS','Path start (m)',0,2],['vMin','Minimum speed (m/s)',.01,1],['rMin','Minimum turn radius (m)',.2,5],['lookT','Lookahead time (s)',.5,6],['lookMin','Min lookahead (m)',.5,6],['lookMax','Max lookahead (m)',.5,8],['lvl3','Level 3 (m)',.1,5],['lvl2','Level 2 (m)',.1,5],['lvl1','Level 1 (m)',.1,5]];
   for(const [k,l,min,max] of fields)adv.appendChild(lab(l,input(k,['rowLo','rowHi','maxMm'].includes(k)?1:'any',min,max)));box.appendChild(adv);
   for(let s=0;s<4;s++){const b=document.createElement('div');b.innerHTML='<strong>Sensor '+s+'</strong><div class="grid" id="grid'+s+'"></div>';$('grids').appendChild(b);for(let z=0;z<64;z++){const c=document.createElement('div');c.className='cell';c.textContent='—';$('grid'+s).appendChild(c);}}
   syncInputs();
 })();
 $('bMountDefaults').onclick=()=>{
-  if(!cfgReady||socketState!=='open'||!confirm('Apply the new sensor mount layout to the live controller? Keep the wheelchair stationary. Save to flash separately if desired.'))return;
-  let sent=0,failed=false;
-  for(const [k,v] of Object.entries(mountDefaults)){if(Math.abs(CFG[k]-v)<1e-6)continue;if(!send('S,'+k+','+v)){failed=true;break;}pendingKeys.add(k);sent++;}
-  resetFloor();$('cmdNote').textContent=failed?'Connection interrupted; refresh and verify all mount values.':sent?'Mount values sent. Verify the table, then Save to flash if desired.':'Mount values already match.';
+  if(!cfgReady||socketState!=='open'||CFG.mountOps!==1||!confirm('Restore the corrected mount positions and col0=left / row0=bottom? Keep the wheelchair stationary. Save to flash separately.'))return;
+  layoutCommand('M',mountDefaults);
 };
-for(const e of document.querySelectorAll('[data-cmd]'))e.onclick=()=>{const cmd=e.dataset.cmd;if(cmd==='X'&&!confirm('Erase saved settings and reboot the controller?'))return;if(cmd==='B'&&!confirm('Reinitialize ToF sensors? Live detection will be interrupted.'))return;if(cmd==='Z'&&!confirm('Reset firmware position and speed estimates?'))return;if(send(cmd)){$('cmdNote').textContent='Command '+cmd+' sent; no completion acknowledgement.';if(['B','X','Z'].includes(cmd))resetFloor();}else $('cmdNote').textContent='Disconnected; command not sent.';};
+for(const e of document.querySelectorAll('[data-cmd]'))e.onclick=()=>{const cmd=e.dataset.cmd;if(cmd==='X'&&!confirm('Erase saved settings and reboot the controller?'))return;if(cmd==='B'&&!confirm('Reinitialize ToF sensors? Live detection will be interrupted.'))return;if(cmd==='Z'&&!confirm('Reset firmware position and speed estimates?'))return;if(send(cmd)){$('cmdNote').textContent=cmd==='W'&&CFG.mountOps===1?'Saving settings; waiting for flash result.':'Command '+cmd+' sent; no completion acknowledgement.';if(['B','X','Z'].includes(cmd))resetFloor();}else $('cmdNote').textContent='Disconnected; command not sent.';};
 for(const k of Object.keys(local))$(k).onchange=e=>{const el=e.target,v=k==='floorOn'?el.checked:Number(el.value);if(k!=='floorOn'&&(el.value===''||!finite(v)||!el.checkValidity())){el.value=local[k];return;}const test={...local,[k]:v};if(!(test.ringNear<test.ringMid&&test.ringMid<test.ringFar)){el.value=local[k];return;}local[k]=v;if(k.startsWith('floor'))resetFloor();dirty=true;};
 $('resetFloor').onclick=()=>resetFloor();
 $('bCsvClr').onclick=()=>{rows=[];t0=Date.now();$('rows').textContent='0 frames logged';};
@@ -344,6 +453,8 @@ $('bCsv').onclick=()=>{if(!rows.length)return;const header='ms,sensor,'+Array.fr
 function updateDev(t,m,h){
   const age=s=>Number.isFinite(seen[s])?Math.round(t-seen[s])+' ms':'never';
   $('diag').textContent='Status: '+h.text+'\nWebSocket: '+socketState+' | state age: '+(Number.isFinite(stateAt)?Math.round(t-stateAt)+' ms':'never')+'\nNode: '+(S.node===null?'unknown':S.node?'up':'offline')+' | IMU health: '+(S.imu===null?'not transmitted':S.imu?'OK':'error')+' | Fall: '+(S.fall===null?'not transmitted':S.fall?'detected':'no flag')+'\nFrame age: '+seen.map((_,s)=>'S'+s+' '+age(s)).join(' | ')+'\nLast frame gap: '+gaps.map(x=>Math.round(x)+' ms').join(' | ')+'\nFirmware ToF errors: '+S.err+' | v: '+S.v.toFixed(2)+' m/s | w: '+S.w.toFixed(3)+' rad/s\nFirmware clearance: '+(S.clr>90?'none':S.clr.toFixed(2)+' m')+' | level '+S.lvl+'\nBrowser clearance: '+(Number.isFinite(m.clearance)?m.clearance.toFixed(2)+' m':'none')+' | level '+m.lvl+'\nProjected points: '+m.points.length+' | suppressed floor zones: '+m.filtered+'\nNo packet sequence numbers; gaps are estimates, not measured packet loss.\nPhysical ESP32 buzzer is independent of browser mute/filter.';
+  const im=S.imuData,fmt=(a,scale=1)=>a?a.map(v=>(v*scale).toFixed(3)).join(', '):'unavailable';
+  if(im&&t-stateAt<=350){$('diag').textContent+='\nIMU report age (rotation, gyro, accel) ms: '+(im.ia?im.ia.join(', '):'unavailable')+'\nChair acceleration x/y/z (m/s²): '+fmt(im.a)+'\nChair gyro x/y/z (rad/s): '+fmt(im.g)+'\nChair roll/pitch/yaw (°): '+fmt(im.rpy,180/Math.PI)+'\nRaw sensor acceleration (m/s²): '+fmt(im.ar)+'\nRaw sensor gyro (rad/s): '+fmt(im.gr)+'\nSensor quaternion w/x/y/z: '+fmt(im.q)+'\nWindow peaks: off-axis gyro (rad/s), acceleration (m/s²): '+fmt(im.pk);}
   $('rows').textContent=rows.length+' frames logged';if($('raw').open)for(let s=0;s<4;s++){const cells=$('grid'+s).children;for(let z=0;z<64;z++){const m=dist[s][z],fresh=isFresh(s,t),c=cells[z];c.textContent=fresh&&m>=0?m:'—';c.className='cell'+(!fresh||m<0?' invalid':floor[s][z].filtered?' floor':'');}}
 }
 let lastDraw=-Infinity,lastDev=-Infinity;
